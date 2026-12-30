@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +23,7 @@ sys.path[:0] = [str(ROOT / "capture"), str(ROOT / "push")]
 
 SECRET = "test-secret"
 FAKE_DEEPL = {("cane", "DE"): "Hund", ("il cane", "DE"): "der Hund", ("the dog", "DE"): "der Hund",
+              ("Hund", "EN-GB"): "dog", ("Haus", "EN-GB"): "house",
               ("Schmetterling", "EN-GB"): "butterfly", ("la casa", "DE"): "das Haus",
               ("dove si trova la stazione", "DE"): "Wo ist der Bahnhof?"}
 
@@ -73,6 +75,22 @@ def capture(aws, monkeypatch):
     import importlib; h = importlib.reload(h)
 
     def fake_urlopen(req, timeout=None):
+        url = getattr(req, "full_url", "")
+        if "de.wiktionary.org" in url:
+            page = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("page", [""])[0]
+            genders = {"Hund": "Maskulinum", "Haus": "Neutrum", "Schmetterling": "Maskulinum"}
+            gender = genders.get(page, "")
+            wikitext = f"Geschlecht={gender}" if gender else ""
+            return io.BytesIO(json.dumps({"parse": {"wikitext": wikitext}}).encode())
+        if "api.dictionaryapi.dev" in url:
+            word = url.rsplit("/", 1)[-1]
+            meanings = {
+                "dog": ["a domesticated carnivore", "a despicable man"],
+                "house": ["a building for human habitation", "a family lineage"],
+                "butterfly": ["an insect with wings", "a competitive swimming stroke"],
+            }.get(word, [])
+            entries = [{"meanings": [{"definitions": [{"definition": d}]} for d in meanings]}]
+            return io.BytesIO(json.dumps(entries).encode())
         body = json.loads(req.data)
         assert req.headers["Authorization"] == "DeepL-Auth-Key k:fx"
         text = FAKE_DEEPL[(body["text"][0], body["target_lang"])]
@@ -115,9 +133,9 @@ def phone(tmp_path, endpoint, upload_first=False):
 def test_capture_rules(capture):
     assert capture("cane", "it", "de", key="wrong")[0] == 401
     status, r = capture("Cane.", "it", "de")
-    assert status == 200 and r["display"] == "Hund – cane ✓" and r["saved"]
+    assert status == 200 and r["display"] == "der Hund – a domesticated carnivore; a despicable man ✓" and r["saved"]
     _, r = capture("Schmetterling", "de", "en")
-    assert r["display"] == "Schmetterling – butterfly ✓" and r["saved"]
+    assert r["display"] == "der Schmetterling – an insect with wings; a competitive swimming stroke ✓" and r["saved"]
     _, r = capture("dove si trova la stazione", "it", "de")
     assert r["translation"] == "Wo ist der Bahnhof?" and not r["saved"]   # sentence: translated, not saved
     _, r = capture("cane", "it", "de")
@@ -143,9 +161,9 @@ def test_end_to_end(capture, sync_server, tmp_path):
     ids = p.find_notes('"deck:Wortschatz"')
     got = sorted((p.get_note(i).fields[0], p.get_note(i).fields[1], tuple(sorted(p.get_note(i).tags)))
                  for i in ids)
-    assert got == [("Schmetterling", "butterfly", ("en", "watch")),
-                   ("das Haus", "la casa", ("it", "watch")),
-                   ("der Hund", "il cane", ("it", "watch"))]
+    assert got == [("das Haus", "a building for human habitation; a family lineage", ("en", "watch")),
+                   ("der Hund", "a domesticated carnivore; a despicable man", ("en", "watch")),
+                   ("der Schmetterling", "an insect with wings; a competitive swimming stroke", ("en", "watch"))]
     assert len(p.find_cards('"deck:Wortschatz"')) == 6   # two directions per word
     p.close()
 

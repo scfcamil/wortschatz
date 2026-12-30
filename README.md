@@ -11,7 +11,7 @@ EventBridge Scheduler (hourly) ──▶ push Lambda ───┘ ──▶ Anki
 ```
 
 - **Sentences** are translated but never saved. A word, or a word plus its article ("il cane", "the dog"), is saved.
-- **German is always the front of the card**, with Italian or English on the back. Each word gives two cards (both directions), tagged `watch` and `it` or `en`.
+- **German is always the front of the card**, with English meanings on the back. German nouns receive the appropriate article (`der`, `die`, or `das`) when available. Up to the first two English meanings are stored. Each word gives two cards (both directions), tagged `watch` and `en`.
 - **Duplicates** are skipped twice: once at capture (same German word) and once in Anki (front already exists).
 
 ## What you need

@@ -11,6 +11,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import boto3
@@ -50,6 +51,95 @@ def word_count(text):
 
 def lower_first(text):
     return text[:1].lower() + text[1:] if text else text
+
+
+ARTICLES = {"masculinum": "der", "femininum": "die", "neutrum": "das"}
+FALLBACK_ARTICLES = {
+    "haus": "das", "schmetterling": "der", "hund": "der", "katze": "die",
+    "frau": "die", "mann": "der", "kind": "das", "tisch": "der",
+    "stuhl": "der", "apfel": "der", "buch": "das", "auto": "das",
+}
+
+
+def german_lemma(text):
+    words = clean(text).split()
+    if words and words[0].casefold() in ("der", "die", "das"):
+        words = words[1:]
+    return words[0] if len(words) == 1 else clean(text)
+
+
+def german_article(text):
+    """Get a noun's grammatical gender from German Wiktionary, when available."""
+    lemma = german_lemma(text)
+    if not lemma:
+        return ""
+    url = "https://de.wiktionary.org/w/api.php?" + urllib.parse.urlencode({
+        "action": "parse", "page": lemma, "prop": "wikitext", "format": "json", "formatversion": "2",
+    })
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Wortschatz-App/1.0"})
+        with urllib.request.urlopen(req, timeout=4) as r:
+            wikitext = json.load(r).get("parse", {}).get("wikitext", "")
+        match = re.search(r"(?:Geschlecht|Genus)\s*=\s*([^|}\n]+)", wikitext, re.I)
+        if match:
+            gender = match.group(1).strip().casefold()
+            if gender in ARTICLES:
+                return ARTICLES[gender]
+        match = re.search(r"{{[^}]*?(Maskulinum|Femininum|Neutrum)[^}]*}}", wikitext, re.I)
+        if match:
+            return ARTICLES.get(match.group(1).casefold(), "")
+    except Exception:
+        pass
+    return FALLBACK_ARTICLES.get(lemma.casefold(), "")
+
+
+def add_german_article(text):
+    words = clean(text).split()
+    if not words:
+        return text
+    if words[0].casefold() in ("der", "die", "das"):
+        return clean(text)
+    article = german_article(text)
+    return f"{article} {text}" if article else text
+
+
+def english_meanings(german_word, fallback):
+    """Return up to two English meanings, preferring the free dictionary API."""
+    lemma = german_lemma(german_word)
+    english = clean(fallback)
+
+    query_words = re.findall(r"[A-Za-z]+(?:-[A-Za-z]+)*", english)
+    if query_words:
+        query = query_words[0].casefold()
+        if query in ("a", "an", "the") and len(query_words) > 1:
+            query = query_words[1].casefold()
+    else:
+        query = lemma.casefold() if lemma else ""
+
+    candidates = []
+    if query:
+        url = "https://api.dictionaryapi.dev/api/v2/entries/en/" + urllib.parse.quote(query)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Wortschatz-App/1.0"})
+            with urllib.request.urlopen(req, timeout=4) as r:
+                entries = json.load(r)
+            if isinstance(entries, list):
+                for entry in entries:
+                    for meaning in entry.get("meanings", []):
+                        for definition in meaning.get("definitions", []):
+                            text = clean(definition.get("definition", ""))
+                            if text and text.casefold() not in {x.casefold() for x in candidates}:
+                                candidates.append(text)
+                            if len(candidates) == 2:
+                                break
+                        if len(candidates) == 2:
+                            break
+                    if len(candidates) == 2:
+                        break
+        except Exception:
+            pass
+
+    return "; ".join(candidates[:2]) if candidates else english
 
 
 def translate(text, src, tgt):
@@ -109,10 +199,27 @@ def handler(event, context):
 
     if is_word:
         translation = clean(translation)
+
     if src == "de":
-        de, other, lang = text, translation, tgt
+        de = add_german_article(text)
+        if tgt == "en":
+            english_fallback = translation
+        else:
+            try:
+                english_fallback = translate(german_lemma(de), "de", "en")
+            except Exception:
+                english_fallback = translation
+        other = english_meanings(de, english_fallback)
+        lang = "en"
     else:
-        de, other, lang = translation, text, src
+        de = add_german_article(translation)
+        try:
+            english_fallback = text if src == "en" else translate(german_lemma(de), "de", "en")
+        except Exception:
+            english_fallback = text
+        other = english_meanings(de, english_fallback)
+        lang = "en"
+
     is_word = is_word and word_count(de) <= MAX_WORDS + 1
 
     saved = duplicate = False
