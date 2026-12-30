@@ -7,7 +7,7 @@ Apple Watch shortcut ──POST──▶ API Gateway ──▶ capture Lambda �
         ▲                                         │
         └──── translation spoken + shown ─────────┤ single word? → DynamoDB (pending)
                                                   │
-EventBridge Scheduler (hourly) ──▶ push Lambda ───┘ ──▶ AnkiWeb ──▶ Anki on phone/Mac
+EventBridge Scheduler (every 3 days) ──▶ push Lambda ───┘ ──▶ AnkiWeb ──▶ Anki on phone/Mac
 ```
 
 - **Sentences** are translated but never saved. A word, or a word plus its article ("il cane", "the dog"), is saved.

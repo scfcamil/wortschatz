@@ -17,13 +17,13 @@ variable "push_image_tag" {
 variable "push_schedule" {
   description = "How often pending words are pushed to Anki"
   type        = string
-  default     = "rate(7 days)"
+  default     = "rate(3 days)"
 }
 
 variable "push_reserved_concurrency" {
-  description = "1 = never two runs at once. New AWS accounts with a concurrency quota of 10 must use -1 (see README)"
+  description = "-1 leaves the function unreserved. Set to 1 or higher only if the account's concurrent execution quota permits it"
   type        = number
-  default     = 1
+  default     = -1
 }
 
 variable "anki_deck" {
