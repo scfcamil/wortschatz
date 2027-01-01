@@ -22,10 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "capture"), str(ROOT / "push")]
 
 SECRET = "test-secret"
-FAKE_DEEPL = {("cane", "DE"): "Hund", ("il cane", "DE"): "der Hund", ("the dog", "DE"): "der Hund",
+FAKE_DEEPL = {("cane", "DE"): "Hund", ("cane", "EN-GB"): "dog", ("il cane", "DE"): "der Hund", ("the dog", "DE"): "der Hund",
               ("Hund", "EN-GB"): "dog", ("Haus", "EN-GB"): "house",
+              ("blink", "DE"): "blinken", ("to blink", "DE"): "blinken", ("blinken", "EN-GB"): "blink",
               ("Schmetterling", "EN-GB"): "butterfly", ("la casa", "DE"): "das Haus",
-              ("dove si trova la stazione", "DE"): "Wo ist der Bahnhof?"}
+              ("dove si trova la stazione", "DE"): "Wo ist der Bahnhof?",
+              ("store", "DE"): "Geschäft", ("to store", "DE"): "lagern",
+              ("store", "EN-GB"): "shop", ("store", "EN-US"): "store"}
 
 
 def free_port():
@@ -78,18 +81,24 @@ def capture(aws, monkeypatch):
         url = getattr(req, "full_url", "")
         if "de.wiktionary.org" in url:
             page = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("page", [""])[0]
-            genders = {"Hund": "Maskulinum", "Haus": "Neutrum", "Schmetterling": "Maskulinum"}
+            genders = {"Hund": "Maskulinum", "Haus": "Neutrum", "Schmetterling": "Maskulinum", "Geschäft": "Neutrum"}
             gender = genders.get(page, "")
             wikitext = f"Geschlecht={gender}" if gender else ""
             return io.BytesIO(json.dumps({"parse": {"wikitext": wikitext}}).encode())
         if "api.dictionaryapi.dev" in url:
             word = url.rsplit("/", 1)[-1]
             meanings = {
-                "dog": ["a domesticated carnivore", "a despicable man"],
-                "house": ["a building for human habitation", "a family lineage"],
-                "butterfly": ["an insect with wings", "a competitive swimming stroke"],
+                "dog": [("noun", "domesticated carnivore", "despicable man")],
+                "house": [("noun", "building for human habitation", "family lineage")],
+                "butterfly": [("noun", "insect with wings", "competitive swimming stroke")],
+                "blink": [("noun", "quick closing of eyes", "wink"), ("verb", "close eyes briefly", "shut")],
+                "store": [("noun", "shop", "retail store"), ("verb", "save", "keep")],
             }.get(word, [])
-            entries = [{"meanings": [{"definitions": [{"definition": d}]} for d in meanings]}]
+            entries = [{"meanings": [
+                {"partOfSpeech": pos, "synonyms": [primary],
+                 "definitions": [{"definition": primary}]}
+                for pos, primary, second in meanings
+            ]}]
             return io.BytesIO(json.dumps(entries).encode())
         body = json.loads(req.data)
         assert req.headers["Authorization"] == "DeepL-Auth-Key k:fx"
@@ -133,14 +142,19 @@ def phone(tmp_path, endpoint, upload_first=False):
 def test_capture_rules(capture):
     assert capture("cane", "it", "de", key="wrong")[0] == 401
     status, r = capture("Cane.", "it", "de")
-    assert status == 200 and r["display"] == "der Hund – a domesticated carnivore; a despicable man ✓" and r["saved"]
+    assert status == 200 and r["display"] == "der Hund – dog; domesticated carnivore ✓" and r["saved"]
     _, r = capture("Schmetterling", "de", "en")
-    assert r["display"] == "der Schmetterling – an insect with wings; a competitive swimming stroke ✓" and r["saved"]
+    assert r["display"] == "der Schmetterling – butterfly ✓" and r["saved"]
+    _, r = capture("blink", "en", "de")
+    assert r["cards"][0]["de"] == "blinken"
+    assert r["cards"][1]["de"] == "blinken"
+    assert len(r["cards"]) == 2
     _, r = capture("dove si trova la stazione", "it", "de")
     assert r["translation"] == "Wo ist der Bahnhof?" and not r["saved"]   # sentence: translated, not saved
     _, r = capture("cane", "it", "de")
     assert r["duplicate"] and not r["saved"]
-    assert capture("cane", "it", "en")[0] == 400                          # German must be on one side
+    status, r = capture("cane", "it", "en")
+    assert status == 200
 
 
 def test_end_to_end(capture, sync_server, tmp_path):
@@ -161,9 +175,9 @@ def test_end_to_end(capture, sync_server, tmp_path):
     ids = p.find_notes('"deck:Wortschatz"')
     got = sorted((p.get_note(i).fields[0], p.get_note(i).fields[1], tuple(sorted(p.get_note(i).tags)))
                  for i in ids)
-    assert got == [("das Haus", "a building for human habitation; a family lineage", ("en", "watch")),
-                   ("der Hund", "a domesticated carnivore; a despicable man", ("en", "watch")),
-                   ("der Schmetterling", "an insect with wings; a competitive swimming stroke", ("en", "watch"))]
+    assert got == [("das Haus", "house", ("en", "watch")),
+                   ("der Hund", "dog; domesticated carnivore", ("en", "watch")),
+                   ("der Schmetterling", "butterfly", ("en", "watch"))]
     assert len(p.find_cards('"deck:Wortschatz"')) == 6   # two directions per word
     p.close()
 
@@ -171,3 +185,12 @@ def test_end_to_end(capture, sync_server, tmp_path):
     boto3.resource("dynamodb").Table("words").put_item(
         Item={"word": "x", "de": "der Hund", "other": "cane", "lang": "it", "status": "pending", "created_at": 1})
     assert load_push().handler() == {"added": 0, "skipped": 1}
+
+    _, r = capture("store", "en", "de")
+    assert r["cards"][0]["de"] == "das Geschäft"
+    assert r["cards"][1]["de"] == "lagern"
+    assert len(r["cards"]) == 2
+    _, r = capture("store", "en", "de")
+    assert r["cards"][0]["de"] == "das Geschäft"
+    assert r["cards"][1]["de"] == "lagern"
+    assert len(r["cards"]) == 2
